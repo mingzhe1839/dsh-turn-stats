@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Per-turn usage and speed",
+    "description": "Adds a this-turn pill at the end of the message icon row: elapsed time, first token (TTFT), output speed, and input / output tokens with the cache-hit share; hover for cache read/write, reasoning and model time."
+  }
+}
