@@ -1,35 +1,35 @@
 # dsh-turn-stats
 
-DeepSeek Harness 客户端插件：在每条回答下方那一排图标里、**最右端**（官方「用量 … tok」与时间之后）再加一颗「本轮」胶囊，放这一轮的数字 —— 耗时、首字（TTFT）、输出速度、输入 / 输出与缓存命中。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-## 看到什么
+> Per-turn latency, throughput, and token accounting pill for DeepSeek Harness (DSH).
 
-```
+DeepSeek Harness 客户端插件：在每条回答下方操作栏最右端新增「本轮」胶囊，实时展示该轮耗时、首字延迟（TTFT）、输出速度（TPS）、输入 / 输出及缓存命中率。
+
+```text
 ⧉  👍 👎 ⑂  [用量 12.8M tok]  04:03  [本轮 8.4s · 首字 0.7s · 54 tok/s · 入 12.3k · 出 456 · 缓存 96%]
 ```
 
-插槽只能落在「复制」和分支图标之间，所以插件用 flex 的 `order` 把自己排到这一排的最后，图标组保持完整、数字聚在右端（只重排自己的位置，不动官方节点）。
+## 核心特性
 
-悬停出完整明细：第几轮 / 几步、耗时、模型用时、首字平均、输出速度、输入、缓存读取、缓存写入、输出（含推理 token）、缓存命中。
+- **回放历史同样有首字与速度**：直接从会话事件窗口及 `assistant/message` 压包流（`time0` + 累积 `dt`）解码，刷新页面后历史轮次依然完整展示 TTFT 与 TPS。
+- **共享订阅与增量渲染**：全会话共享单个 `eventSource` 订阅与折叠缓存，流式生成期间已完成的历史轮次胶囊不重复重算与重渲染。
+- **完整悬停明细**：包含第几轮/步数、墙钟耗时、模型用时、平均首字（与首步差 > 0.2s 时显示）、输出速度、输入/缓存读/缓存写/输出（含推理 token）及缓存命中率。
+- **极简零依赖 + 错误隔离**：仅使用外壳静态模块 `react`，不修改 DSH 源码、不注入 DOM、内置 React ErrorBoundary 防止异常影响宿主界面。
 
-- 只在有已成文回答的轮次出现；`本轮` 后面的耗时是该轮墙钟时间（含工具等待）。
-- 缓存写入为 0、平均首 token 与首个 step 相差不到 0.2s 时，对应明细行省略。
-- 胶囊高度 28px、字号、颜色、圆角都照官方那颗 `用量` 胶囊（`TurnUsagePanel` 的 `.trigger`），所以和这一排图标是同一套尺寸；窄窗口下长文本省略号收缩，不会把整排挤出去。
+## 安装方式
 
-## 口径
+将本目录链接或复制到 DeepSeek Harness 的本地插件目录，并按客户端插件配置启用即可（标准 `dsh.client` bundle 形态，导出 `./client` 与 `./index.js`）。
 
-数字来自**会话事件窗口**，折法与官方 `sessionStats` 投影（`@deepseek-ai/dsh-session-stats`）一致，只是按轮切分：
+## 指标口径
 
-- **耗时**：`turn/start` → `turn/end` 的墙钟时间（含工具调用等待）。
-- **首字**：`step/start` → 该 step 首个 token。首 token 时间优先取实时流 chunk，其次从 `assistant/message` / `assistant/attempt` 事件里那条**压包的 stream** 解出来（`time0` + 累积 `dt`），所以刷新页面后回放的历史轮次也有首字，而不是只剩 undefined。
-- **速度**：Σ 输出 token ÷ Σ（首字 → 该步完成）= decode 口径，与官方「输出速度（TPS）」同一算法。
-- **token**：按该轮每个 step 的 provider usage 求和（事件缺 usage 时回退到 stream 里的 usage chunk）；某个桶只有每一步都上报才显示，避免给出偏低的和。
+| 指标 | 说明 |
+| :--- | :--- |
+| 耗时 | `turn/start` → `turn/end` 墙钟时间（含工具等待） |
+| 首字（TTFT） | `step/start` → 该步首个有效 token（实时流优先，回放时解包 `stream`） |
+| 输出速度 | Σ 输出 token ÷ Σ（首字 → 该步完成），与官方 TPS 口径一致 |
+| Token 桶 | 按 step 求和；缓存读写/推理等桶仅在每步均上报时展示，避免偏低估算 |
 
-## 实现方式
+## 开源协议
 
-标准 bundle 形态的客户端插件：`dsh.client` + `./client` 导出，只注册**一个**官方扩展点 `conversation.chat.assistant-actions`（它就是「消息图标行里由插件贡献的按钮」这个位置）。
-
-- 座位给的是 `messageId`，插件从会话事件里把 message → turn 索引出来，再取那一轮的读数；`messageId` 未知时渲染 `null`。
-- 整个事件窗口一次折叠、按窗口版本缓存，一屏里每轮的胶囊共享同一份结果，流式期间不会重复扫描。
-- 只 `require('react')`（外壳的静态模块表），没有额外运行时依赖；不改 DSH 源码、不注入 DOM、不依赖哈希类名。
-- 关闭/卸载插件后胶囊与订阅一并移除。
+基于 [MIT License](LICENSE) 开源。

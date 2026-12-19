@@ -1,7 +1,8 @@
 {
   "name": "dsh-turn-stats",
   "version": "0.6.0",
-  "private": true,
+  "private": false,
+  "license": "MIT",
   "description": "Adds a this-turn pill beside the shipped Turn-usage pill: elapsed time, first token, output speed, and input/output/cache tokens.",
   "type": "module",
   "exports": {
@@ -16,7 +17,8 @@
     "cordis.patch.yml",
     "locale",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

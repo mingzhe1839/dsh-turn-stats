@@ -92,12 +92,19 @@ window.__ModuleLoader__.load({
      * @returns the member's original timestamp, or undefined when none qualifies.
      */
     function runFirstTokenTime(run) {
+      if (!run || typeof run !== 'object') return undefined
       if (run.type === 'tool-call-chunks' && run.name !== undefined) return run.time0
       const fragments = run.type === 'tool-call-chunks' ? run.args : run.texts
       if (!Array.isArray(fragments)) return undefined
       let time = run.time0
+      if (!Number.isFinite(time)) return undefined
+      const dts = Array.isArray(run.dt) ? run.dt : []
       for (let index = 0; index < fragments.length; index += 1) {
-        if (index > 0) time += run.dt[index - 1]
+        if (index > 0) {
+          const delta = dts[index - 1]
+          if (!Number.isFinite(delta)) return undefined
+          time += delta
+        }
         if (fragments[index] !== '') return time
       }
       return undefined
@@ -171,7 +178,7 @@ window.__ModuleLoader__.load({
         ? String(Math.round(candidate))
         : String(Math.round(candidate * 10) / 10))
       if (value < 1000) return String(Math.round(value))
-      if (value < 1000000) return `${scaled(value / 1000)}k`
+      if (value < 999500) return `${scaled(value / 1000)}k`
       return `${scaled(value / 1000000)}M`
     }
 
@@ -179,7 +186,7 @@ window.__ModuleLoader__.load({
     function formatDuration(ms) {
       if (!Number.isFinite(ms) || ms < 0) return '—'
       const seconds = ms / 1000
-      if (seconds < 60) return `${Math.round(seconds * 10) / 10}s`
+      if (seconds < 59.95) return `${Math.round(seconds * 10) / 10}s`
       const whole = Math.round(seconds)
       return `${Math.floor(whole / 60)}m${whole % 60}s`
     }
@@ -259,54 +266,60 @@ window.__ModuleLoader__.load({
       for (const entry of entries) {
         const event = entry === null || entry === undefined ? undefined : entry.event
         if (event === null || event === undefined || typeof event.type !== 'string') continue
+        const data = event.data
+        if (data === null || typeof data !== 'object') continue
         switch (event.type) {
           case 'turn/start': {
-            get(event.data.turn).startTime = event.time
+            get(data.turn).startTime = event.time
             break
           }
           case 'turn/end': {
-            get(event.data.turn).endTime = event.time
+            get(data.turn).endTime = event.time
             break
           }
           case 'step/start': {
-            const stats = get(event.data.turn)
-            stats.openStep = { step: event.data.step, startTime: event.time, firstTokenTime: null }
+            const stats = get(data.turn)
+            stats.openStep = { step: data.step, startTime: event.time, firstTokenTime: null }
             break
           }
           case 'step/end': {
-            const stats = get(event.data.turn)
+            const stats = get(data.turn)
             stats.steps += 1
             stats.openStep = null
             break
           }
           case 'assistant/live-chunk': {
-            const stats = get(event.data.turn)
+            const stats = get(data.turn)
             const open = stats.openStep
-            if (open === null || open.step !== event.data.step) break
-            if (open.firstTokenTime === null && isTokenDeltaChunk(event.data.chunk)) {
+            if (open === null || open.step !== data.step) break
+            if (open.firstTokenTime === null && isTokenDeltaChunk(data.chunk)) {
               open.firstTokenTime = event.time
             }
             break
           }
           case 'assistant/attempt': {
-            const stats = get(event.data.turn)
+            const stats = get(data.turn)
             const open = stats.openStep
-            if (open === null || open.step !== event.data.step || open.firstTokenTime !== null) break
-            const first = assistantStreamFirstTokenTime(event.data.stream)
+            if (open === null || open.step !== data.step || open.firstTokenTime !== null) break
+            const first = assistantStreamFirstTokenTime(data.stream)
             if (first !== undefined) open.firstTokenTime = first
             break
           }
           case 'assistant/message': {
-            const stats = get(event.data.turn)
-            const id = event.data.message === undefined ? undefined : event.data.message.id
-            if (typeof id === 'string' && !messageTurns.has(id)) messageTurns.set(id, event.data.turn)
+            const stats = get(data.turn)
+            const id = data.message === undefined || data.message === null ? undefined : data.message.id
+            if (typeof id === 'string' && !messageTurns.has(id)) messageTurns.set(id, data.turn)
+            const usage = data.usage ?? lastStreamUsage(data.stream)
             const open = stats.openStep
-            if (open === null || open.step !== event.data.step) break
-            const streamFirst = assistantStreamFirstTokenTime(event.data.stream)
+            if (open === null || open.step !== data.step) {
+              // Window may have truncated step/start; still record usage if present.
+              accumulateUsage(stats, usage)
+              break
+            }
+            const streamFirst = assistantStreamFirstTokenTime(data.stream)
             const firstToken = open.firstTokenTime !== null
               ? open.firstTokenTime
               : (streamFirst === undefined ? null : streamFirst)
-            const usage = event.data.usage ?? lastStreamUsage(event.data.stream)
             stats.llmMs += Math.max(0, event.time - open.startTime)
             if (firstToken !== null) {
               const ttft = Math.max(0, firstToken - open.startTime)
@@ -424,7 +437,7 @@ window.__ModuleLoader__.load({
       }
       if (reading.firstTtft !== null) lines.push(d.firstToken(formatDuration(reading.firstTtft)))
       if (reading.avgTtft !== null && reading.firstTtft !== null
-        && reading.avgTtft - reading.firstTtft > 200) {
+        && Math.abs(reading.avgTtft - reading.firstTtft) > 200) {
         lines.push(d.firstTokenAvg(formatDuration(reading.avgTtft)))
       }
       if (reading.rate !== null) lines.push(d.speed(formatRate(reading.rate)))
@@ -435,8 +448,11 @@ window.__ModuleLoader__.load({
         if (usage.cacheWrite !== null && usage.cacheWrite > 0) {
           lines.push(d.cacheWriteTag(formatTokens(usage.cacheWrite)))
         }
+        const isZh = d === DICT.zh
+        const openP = isZh ? '（' : ' ('
+        const closeP = isZh ? '）' : ')'
         const outputLine = usage.reasoning !== null && usage.reasoning > 0
-          ? `${d.output(formatTokens(usage.output))}（${d.reasoning(formatTokens(usage.reasoning))}）`
+          ? `${d.output(formatTokens(usage.output))}${openP}${d.reasoning(formatTokens(usage.reasoning))}${closeP}`
           : d.output(formatTokens(usage.output))
         lines.push(outputLine)
         const hit = cacheHitPercent(usage.cacheRead, usage.promptTokens)
@@ -460,11 +476,12 @@ window.__ModuleLoader__.load({
       }, [locale])
       let active = 'en'
       try {
-        active = locale.getLocale().active
+        active = String(locale.getLocale().active || 'en')
       } catch {
         active = 'en'
       }
-      return DICT[active] || DICT.en
+      if (DICT[active]) return DICT[active]
+      return active.toLowerCase().startsWith('zh') ? DICT.zh : DICT.en
     }
 
     /**
@@ -478,7 +495,53 @@ window.__ModuleLoader__.load({
      * @param sessionId - the viewed Session.
      * @returns the current window entries, or an empty list without a binding.
      */
-    function useSessionEvents(sessions, sessionId) {
+    // Shared per-eventSource subscription so dozens of mounted pills do not
+    // independently subscribe and re-fold the whole event window per token chunk.
+    const sourceStores = new WeakMap()
+
+    function getSourceStore(source) {
+      let store = sourceStores.get(source)
+      if (store === undefined) {
+        const listeners = new Set()
+        let currentFold = foldWindowCached(source.getSnapshot()?.entries)
+        let unsub = null
+        const notify = () => {
+          currentFold = foldWindowCached(source.getSnapshot()?.entries)
+          for (const listener of listeners) listener(currentFold)
+        }
+        store = {
+          getFold: () => currentFold,
+          subscribe(listener) {
+            listeners.add(listener)
+            if (unsub === null) {
+              unsub = source.subscribe(notify)
+            }
+            return () => {
+              listeners.delete(listener)
+              if (listeners.size === 0 && unsub !== null) {
+                unsub()
+                unsub = null
+              }
+            }
+          },
+        }
+        sourceStores.set(source, store)
+      }
+      return store
+    }
+
+    function readingKey(stats) {
+      if (stats === null || stats === undefined) return ''
+      const u = stats.usage
+      return [
+        stats.turn, stats.steps, stats.llmMs, stats.ttftMs, stats.ttftSteps,
+        stats.firstTtft, stats.decodeMs, stats.decodeTokens, stats.startTime, stats.endTime,
+        u.input, u.output, u.cacheRead, u.cacheWrite, u.reasoning, u.attempts,
+        u.readAll, u.writeAll, u.reasoningAll, u.any,
+      ].join('|')
+    }
+
+    function useTurnReading(sessions, sessionId, messageId) {
       let binding
       if (sessions && sessionId !== undefined && sessionId !== null) {
         try {
@@ -487,21 +550,35 @@ window.__ModuleLoader__.load({
           binding = undefined
         }
       }
-      const [entries, setEntries] = React.useState(() => {
-        const window = binding === undefined ? undefined : binding.eventSource.getSnapshot()
-        return window === undefined ? EMPTY_LIST : window.entries
+      const computeStats = fold => {
+        if (!fold || messageId === undefined) return null
+        const turn = fold.messageTurns.get(messageId)
+        return turn === undefined ? null : (fold.turns.get(turn) || null)
+      }
+      const [stats, setStats] = React.useState(() => {
+        if (binding === undefined) return null
+        return computeStats(foldWindowCached(binding.eventSource.getSnapshot()?.entries))
       })
+      const keyRef = React.useRef(readingKey(stats))
       React.useEffect(() => {
         if (binding === undefined) {
-          setEntries(EMPTY_LIST)
+          keyRef.current = ''
+          setStats(null)
           return undefined
         }
-        const source = binding.eventSource
-        const read = () => { setEntries(source.getSnapshot().entries) }
-        read()
-        return source.subscribe(read)
-      }, [binding])
-      return entries
+        const store = getSourceStore(binding.eventSource)
+        const sync = fold => {
+          const next = computeStats(fold)
+          const nextKey = readingKey(next)
+          if (nextKey !== keyRef.current) {
+            keyRef.current = nextKey
+            setStats(next ? { ...next, usage: { ...next.usage } } : null)
+          }
+        }
+        sync(store.getFold())
+        return store.subscribe(sync)
+      }, [binding, messageId])
+      return React.useMemo(() => toReading(stats, Date.now()), [stats])
     }
 
     // --- chrome shared with the shipped Turn-usage pill ---------------------
@@ -553,13 +630,7 @@ window.__ModuleLoader__.load({
      */
     const TurnStatsAction = React.memo(function TurnStatsAction(props) {
       const d = useDict(props.locale)
-      const entries = useSessionEvents(props.sessionService, props.sessionId)
-      const reading = React.useMemo(() => {
-        const window = foldWindowCached(entries)
-        const turn = props.messageId === undefined ? undefined : window.messageTurns.get(props.messageId)
-        if (turn === undefined) return null
-        return toReading(window.turns.get(turn), Date.now())
-      }, [entries, props.messageId])
+      const reading = useTurnReading(props.sessionService, props.sessionId, props.messageId)
       if (reading === null || reading.steps === 0) return null
 
       const segments = pillSegments(reading, d)
@@ -577,6 +648,19 @@ window.__ModuleLoader__.load({
           h('span', { style: labelStyle }, children)))
     })
 
+    class TurnStatsBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { failed: false }
+      }
+      static getDerivedStateFromError() {
+        return { failed: true }
+      }
+      render() {
+        return this.state.failed ? null : this.props.children
+      }
+    }
+
     // --- plugin ------------------------------------------------------------
 
     return {
@@ -584,12 +668,26 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const locale = typeof ctx.get === 'function' ? ctx.get('locale') : ctx.locale
         const sessionService = typeof ctx.get === 'function' ? ctx.get('sessions') : ctx.sessions
-        const decorate = component => props => h(component, { ...props, locale, sessionService })
+        const decorate = component => props => h(
+          TurnStatsBoundary,
+          null,
+          h(component, { ...props, locale, sessionService }),
+        )
         ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
           name: 'conversation.chat.assistant-actions',
           id: 'turn-stats',
           order: 0,
         }, decorate(TurnStatsAction)))
+      },
+      _test: {
+        runFirstTokenTime,
+        formatTokens,
+        formatDuration,
+        foldWindow,
+        toReading,
+        pillSegments,
+        detailText,
+        DICT,
       },
     }
   },
